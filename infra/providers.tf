@@ -31,4 +31,7 @@ provider "azurerm" {
   # The pipeline identity only has rights on one resource group, and the
   # services were registered manually in Stage 2.
   resource_provider_registrations = "none"
+
+  # Use Entra ID for storage data calls, because account keys are now disabled
+  storage_use_azuread = true
 }
