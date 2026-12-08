@@ -1,0 +1,13 @@
+# Terraform working folder (downloaded plugins); never commit
+.terraform/
+
+# Local state files; state lives in Azure Storage, never in Git
+*.tfstate
+*.tfstate.*
+
+# Plan output files
+*.tfplan
+plan.txt
+
+# Crash logs
+crash.log
