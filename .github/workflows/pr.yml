@@ -1,0 +1,71 @@
+# Name shown in the Actions tab and on pull requests
+name: PR checks
+
+# When this workflow runs: whenever a pull request targets main
+on:
+  pull_request:
+    branches: [main]
+
+# What the workflow's built-in GitHub token may do (least privilege)
+permissions:
+  id-token: write        # request an OIDC token to sign in to Azure (no password)
+  contents: read         # read the repository code
+  security-events: write # upload scan results to the Security tab
+
+# Settings Terraform reads to sign in to Azure.
+# vars.* are the repository variables created in Stage 2.6.
+env:
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: true
+
+jobs:
+  # Job 1: security scan of the Terraform code (doesn't need Azure)
+  scan:
+    name: IaC security scan
+    runs-on: ubuntu-latest                 # a fresh temporary Linux machine from GitHub
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4          # copies the repository onto the machine
+
+      - name: Scan Terraform with Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: infra                 # only scan the Terraform folder
+          framework: terraform
+          output_format: cli,sarif         # readable log plus a results file
+          output_file_path: console,results.sarif
+
+      - name: Upload results to the Security tab
+        if: always()                       # upload even if the scan found problems
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: results.sarif
+          category: checkov
+
+  # Job 2: Terraform checks and plan (signs in to Azure with OIDC)
+  plan:
+    name: Terraform plan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra           # run every command inside infra
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+
+      - name: Init (connect to the state storage)
+        run: terraform init -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+
+      - name: Validate
+        run: terraform validate
+
+      - name: Plan (preview only, nothing is built)
+        run: terraform plan -no-color -input=false
