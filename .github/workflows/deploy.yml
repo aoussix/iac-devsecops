@@ -1,0 +1,100 @@
+# Name shown in the Actions tab
+name: Deploy
+
+# When this runs: after a merge into main (a push to main), but only when the
+# infrastructure code or this workflow changes. workflow_dispatch adds a
+# manual "Run workflow" button in the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+# Only one deployment at a time; a second run waits instead of running in parallel
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+# Least privilege for the workflow's built-in token
+permissions:
+  id-token: write # request an OIDC token to sign in to Azure (no password)
+  contents: read  # read the repository code
+
+# Settings Terraform reads to sign in to Azure (repository variables from Stage 2)
+env:
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: true
+
+jobs:
+  # Job 1: work out the changes and save them to a file.
+  # No environment here, so it signs in with the gh-main credential.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false # plain output, so the plan prints cleanly
+
+      - name: Init (connect to the state storage)
+        run: terraform init -input=false -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+
+      - name: Plan and save it to a file
+        run: terraform plan -no-color -input=false -out=tfplan
+
+      - name: Show the plan on the run summary page (read this before approving)
+        run: |
+          echo '### Planned changes' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          terraform show -no-color tfplan >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the plan file for the apply job
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: infra/tfplan
+          retention-days: 1 # delete it after a day; it is only needed for this run
+
+  # Job 2: apply exactly the saved plan, after approval.
+  # environment: production pauses for the required reviewer and
+  # signs in with the gh-prod-env credential.
+  apply:
+    name: Apply (needs approval)
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Init (connect to the state storage)
+        run: terraform init -input=false -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+
+      - name: Get the approved plan file
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan
+          path: infra
+
+      - name: Apply the approved plan
+        run: terraform apply -input=false tfplan
