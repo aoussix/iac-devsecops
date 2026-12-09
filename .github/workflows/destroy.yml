@@ -1,0 +1,109 @@
+# Name shown in the Actions tab
+name: Destroy
+
+# Manual start only, and the person must type the confirmation text
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type destroy-rg-iac-demo to confirm"
+        required: true
+        type: string
+
+# Same lock as the deploy workflow: a deploy and a destroy never run at the same time
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+# Least privilege for the workflow's built-in token
+permissions:
+  id-token: write # OIDC sign-in to Azure (no password)
+  contents: read  # read the code
+
+# Settings Terraform reads to sign in to Azure (repository variables from Stage 2)
+env:
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: true
+
+jobs:
+  # Job 1: check the confirmation, then plan the teardown and save it.
+  # No environment, so it signs in with the gh-main credential.
+  plan:
+    name: Plan destroy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      # The typed text is passed through env, never pasted into the script,
+      # so it cannot be run as a command (prevents script injection)
+      - name: Check the confirmation text
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "destroy-rg-iac-demo" ]; then
+            echo "Confirmation text did not match. Nothing will be destroyed."
+            exit 1
+          fi
+          echo "Confirmation accepted."
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Init (connect to the state storage)
+        run: terraform init -input=false -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+
+      - name: Plan the teardown and save it
+        run: terraform plan -destroy -no-color -input=false -out=destroyplan
+
+      - name: Show what will be deleted (read this before approving)
+        run: |
+          echo '### Resources to be destroyed' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          terraform show -no-color destroyplan >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the destroy plan for the next job
+        uses: actions/upload-artifact@v4
+        with:
+          name: destroyplan
+          path: infra/destroyplan
+          retention-days: 1
+
+  # Job 2: apply exactly the approved destroy plan.
+  # environment: production waits for approval and uses the gh-prod-env credential.
+  destroy:
+    name: Destroy (needs approval)
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Init (connect to the state storage)
+        run: terraform init -input=false -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+
+      - name: Get the approved destroy plan
+        uses: actions/download-artifact@v4
+        with:
+          name: destroyplan
+          path: infra
+
+      - name: Destroy exactly what was approved
+        run: terraform apply -input=false destroyplan
