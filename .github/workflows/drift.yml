@@ -1,0 +1,91 @@
+# Name shown in the Actions tab
+name: Drift detection
+
+# When this runs: every night, plus a manual "Run workflow" button for testing
+on:
+  schedule:
+    - cron: "17 18 * * *" # 18:17 UTC every day (early morning in eastern Australia)
+  workflow_dispatch:
+
+# Least privilege for the workflow's built-in token
+permissions:
+  id-token: write # OIDC sign-in to Azure (scheduled runs use the gh-main credential)
+  contents: read  # read the code
+  issues: write   # open or update the drift issue
+
+# Settings Terraform reads to sign in to Azure (repository variables from Stage 2)
+env:
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: true
+
+jobs:
+  drift:
+    name: Compare Azure with the code
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false # plain output and real exit codes
+
+      - name: Init (connect to the state storage)
+        run: terraform init -input=false -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+
+      # Exit code 0 = no differences, 2 = differences found, 1 = error
+      - name: Plan and compare
+        id: plan
+        run: |
+          set +e
+          terraform plan -no-color -input=false -lock=false -detailed-exitcode > plan.txt 2>&1
+          code=$?
+          set -e
+          cat plan.txt
+          echo "exitcode=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -eq 1 ]; then echo "The plan itself failed; see the log above."; exit 1; fi
+
+      - name: Report the result
+        env:
+          GH_TOKEN: ${{ github.token }}   # lets the gh tool create issues in this repository
+          GH_REPO: ${{ github.repository }}
+          CODE: ${{ steps.plan.outputs.exitcode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$CODE" = "0" ]; then
+            echo "No drift: Azure matches the code in main." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Build the issue text: what happened, link to this run, and the plan
+          {
+            echo "The drift check found differences between Azure and the code in main."
+            echo ""
+            echo "Run: $RUN_URL"
+            echo ""
+            echo "Either revert the manual change by redeploying from main, or, if it was intended, update the code through a pull request."
+            echo ""
+            echo '```'
+            head -c 60000 plan.txt
+            echo '```'
+          } > issue.md
+
+          # Create the label once (ignore the error if it already exists)
+          gh label create drift --color B60205 --description "Azure differs from the code" 2>/dev/null || true
+
+          # One open drift issue at a time: comment on it if it exists, otherwise create it
+          OPEN=$(gh issue list --label drift --state open --json number --jq '.[0].number')
+          if [ -n "$OPEN" ]; then
+            gh issue comment "$OPEN" --body-file issue.md
+          else
+            gh issue create --title "Drift detected: Azure differs from the code" --label drift --body-file issue.md
+          fi
+
+          echo "Drift found: see the open drift issue." >> "$GITHUB_STEP_SUMMARY"
+          exit 1 # turn the run red so it is noticed
