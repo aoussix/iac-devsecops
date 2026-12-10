@@ -8,7 +8,7 @@ A secure, passwordless delivery pipeline for Azure infrastructure, built with Te
 
 Every change to the infrastructure goes through a pull request, where it is security-scanned and previewed against Azure before it can be merged. Deployment waits for a person to approve the exact plan. The pipeline signs in to Azure without any stored password or secret, Azure Policy enforces the same rules for any tool, and a nightly check raises an alert if Azure drifts from the code.
 
-*Built and tested by Aouss Al-Twaijry (Microsoft Certified: Azure Solutions Architect Expert) in an Azure for Students subscription. The full step-by-step build log, with evidence for every stage, is saved in the docs folder.
+*Built and tested by Aouss Al-Twaijry (Microsoft Certified: Azure Solutions Architect Expert) in an Azure for Students subscription. The full step-by-step build log, with evidence for every stage, is in [docs/DevSecOps_IaC_Build_Log.pdf](docs/DevSecOps_IaC_Build_Log.pdf).*
 
 ## Why this matters
 
